@@ -3,7 +3,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
+import traceback
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from typing import Annotated, Literal
@@ -18,6 +20,7 @@ from starlette.exceptions import HTTPException
 
 KST = timezone(timedelta(hours=9))
 DATA_START, DATA_END = "2020-01", "2026-10"  # 1차 프로젝트 화면의 자료 기간
+PASSWORD = r"^[!-~]+$"  # 영문, 숫자, 기호만. 공백과 한글은 거절한다
 YEAR_MONTH = r"^20[0-9]{2}-(0[1-9]|1[0-2])$"
 LEVEL_PCT = 5  # 1차 프로젝트 기관 브리핑의 기준: 평소 하루 평균보다 +5% 이상이면 붐빔, -5% 이하면 한산
 AlertLevel = Literal["붐빔", "한산"]
@@ -38,19 +41,26 @@ class RequestModel(BaseModel):
 
 class UserCreate(RequestModel):
     email: EmailStr
-    password: SecretStr = Field(min_length=8, max_length=64)
+    password: SecretStr = Field(min_length=8, max_length=64, json_schema_extra={"pattern": PASSWORD})
     name: str = Field(min_length=2, max_length=20)
     organization: str = Field(min_length=2, max_length=50)
 
+    @field_validator("password", mode="before")
+    @classmethod
+    def password_characters(cls, value):
+        """앞뒤 공백이 지워지기 전에 검사한다. 비밀번호를 말없이 바꾸지 않기 위해서다."""
+        if isinstance(value, str) and not re.fullmatch(PASSWORD, value):
+            raise ValueError("허용하지 않는 글자")
+        return value
+
 
 class UserOut(BaseModel):
-    """password, password_hash는 여기에 없으므로 응답에 나가지 않는다."""
+    """password, password_hash, role은 여기에 없으므로 응답에 나가지 않는다."""
 
     id: int
     email: EmailStr
     name: str
     organization: str
-    role: Literal["staff", "admin"]
     created_at: datetime
 
 
@@ -92,6 +102,19 @@ class DataIssueOut(BaseModel):
     status: Literal["접수", "확인 중", "해결"]
     reporter_id: int
     created_at: datetime
+
+
+class ErrorOut(BaseModel):
+    """모든 에러의 공통 모양."""
+
+    code: str
+    message: str
+    trace_id: str
+
+
+def error_docs(**codes: str) -> dict:
+    """/docs에 실제 에러 모양과 code 이름을 보여 준다. 예: e401="UNAUTHORIZED"."""
+    return {int(key[1:]): {"model": ErrorOut, "description": text} for key, text in codes.items()}
 
 
 # ---------------------------------------------------------------- 저장소 (서버를 끄면 사라진다)
@@ -142,6 +165,7 @@ def write_log(request: Request, status: int, code: str | None = None, detail=Non
 def error_response(request: Request, status: int, code: str, message: str, detail=None, headers=None):
     write_log(request, status, code, detail)
     body = {"code": code, "message": message, "trace_id": request.state.trace_id}
+    headers = {**(headers or {}), "X-Trace-Id": request.state.trace_id}
     return JSONResponse(body, status_code=status, headers=headers)
 
 
@@ -179,6 +203,14 @@ async def handle_validation_error(request: Request, exc: RequestValidationError)
     return error_response(request, 422, "VALIDATION_ERROR", "입력값이 올바르지 않습니다", detail)
 
 
+@app.exception_handler(Exception)
+async def handle_unknown_error(request: Request, exc: Exception):
+    """예상 못 한 오류. 응답에는 원인을 넣지 않고, 로그에는 종류와 위치만 남긴다."""
+    where = [f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in traceback.extract_tb(exc.__traceback__)[-3:]]
+    detail = {"error_type": type(exc).__name__, "where": where}
+    return error_response(request, 500, "INTERNAL", "일시적인 오류입니다", detail)
+
+
 # ---------------------------------------------------------------- 인증
 bearer = HTTPBearer(auto_error=False)
 
@@ -193,7 +225,13 @@ CurrentUserId = Annotated[int, Depends(current_user_id)]
 
 
 # ---------------------------------------------------------------- API
-@app.post("/api/users", response_model=UserOut, status_code=201, summary="담당자 가입")
+@app.post(
+    "/api/users",
+    response_model=UserOut,
+    status_code=201,
+    summary="담당자 가입",
+    responses=error_docs(e409="EMAIL_ALREADY_EXISTS", e422="VALIDATION_ERROR", e500="INTERNAL"),
+)
 async def create_user(body: UserCreate):
     email = body.email.lower()
     if any(user["email"] == email for user in USERS):
@@ -211,7 +249,18 @@ async def create_user(body: UserCreate):
     return user
 
 
-@app.post("/api/alerts", response_model=AlertOut, status_code=201, summary="홍보 시기 알림 등록")
+@app.post(
+    "/api/alerts",
+    response_model=AlertOut,
+    status_code=201,
+    summary="홍보 시기 알림 등록",
+    responses=error_docs(
+        e401="UNAUTHORIZED",
+        e409="ALERT_ALREADY_EXISTS",
+        e422="VALIDATION_ERROR 또는 MONTH_NOT_IN_FORECAST",
+        e500="INTERNAL",
+    ),
+)
 async def create_alert(body: AlertCreate, user_id: CurrentUserId):
     if body.target_month not in forecast_months():
         raise AppError(422, "MONTH_NOT_IN_FORECAST", "다음 달부터 3개월 안의 달만 등록할 수 있습니다")
@@ -228,7 +277,15 @@ async def create_alert(body: AlertCreate, user_id: CurrentUserId):
     return alert
 
 
-@app.post("/api/data-issues", response_model=DataIssueOut, status_code=201, summary="데이터 이상 신고")
+@app.post(
+    "/api/data-issues",
+    response_model=DataIssueOut,
+    status_code=201,
+    summary="데이터 이상 신고",
+    responses=error_docs(
+        e401="UNAUTHORIZED", e409="ISSUE_ALREADY_EXISTS", e422="VALIDATION_ERROR", e500="INTERNAL"
+    ),
+)
 async def create_data_issue(body: DataIssueCreate, user_id: CurrentUserId):
     key = (user_id, body.category, body.year_month, body.title)
     if any((i["reporter_id"], i["category"], i["year_month"], i["title"]) == key for i in ISSUES):

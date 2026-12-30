@@ -1,4 +1,4 @@
-"""API마다 정상 1개, 틀린 요청 2개 = 9개. 여기에 붐빔 알림 1개와 중복 신고 1개를 더했다."""
+"""API마다 정상 1개, 틀린 요청 2개 = 9개. 여기에 5개를 더했다(목록은 README)."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -35,8 +35,8 @@ def alert():
 def test_user_ok(client):
     res = client.post("/api/users", json=USER)
     assert res.status_code == 201
-    assert set(res.json()) == {"id", "email", "name", "organization", "role", "created_at"}
-    assert res.json()["role"] == "staff"
+    assert set(res.json()) == {"id", "email", "name", "organization", "created_at"}
+    assert main.USERS[0]["role"] == "staff"
     assert main.USERS[0]["password_hash"] != USER["password"]
 
 
@@ -50,6 +50,13 @@ def test_user_short_password_is_not_echoed(client):
     res = client.post("/api/users", json={**USER, "password": "abc123"})
     assert res.status_code == 422
     assert "abc123" not in res.text
+
+
+@pytest.mark.parametrize("password", ["  jeju-pass-2026  ", "jeju pass 2026", "비밀번호여덟글자"])
+def test_user_password_characters(client, password):
+    res = client.post("/api/users", json={**USER, "password": password})
+    assert res.status_code == 422
+    assert main.USERS == []
 
 
 # ---------------------------------------------------------------- 홍보 시기 알림 등록
@@ -101,3 +108,36 @@ def test_issue_duplicate(client):
     res = client.post("/api/data-issues", json=ISSUE, headers=AUTH)
     assert res.status_code == 409
     assert len(main.ISSUES) == 1
+
+
+# ---------------------------------------------------------------- 공통 에러
+def test_unknown_error_has_common_shape(client, monkeypatch, caplog):
+    def broken(password):
+        raise RuntimeError("secret-internal")
+
+    monkeypatch.setattr(main, "hash_password", broken)
+    caplog.set_level("INFO", logger="jeju-api")
+    res = TestClient(main.app, raise_server_exceptions=False).post("/api/users", json=USER)
+    body = res.json()
+    assert res.status_code == 500
+    assert set(body) == {"code", "message", "trace_id"}
+    assert body["code"] == "INTERNAL"
+    assert res.headers["X-Trace-Id"] == body["trace_id"]
+    logs = [r.getMessage() for r in caplog.records if r.name == "jeju-api"]
+    assert any(body["trace_id"] in line and "RuntimeError" in line for line in logs)
+    assert "secret-internal" not in res.text + "".join(logs)
+
+
+def test_docs_show_real_errors(client):
+    paths = client.get("/openapi.json").json()["paths"]
+    expected = {
+        "/api/users": {"409", "422", "500"},
+        "/api/alerts": {"401", "409", "422", "500"},
+        "/api/data-issues": {"401", "409", "422", "500"},
+    }
+    for path, statuses in expected.items():
+        responses = paths[path]["post"]["responses"]
+        assert set(responses) == statuses | {"201"}
+        for status in statuses:
+            schema = responses[status]["content"]["application/json"]["schema"]
+            assert schema["$ref"].endswith("/ErrorOut")

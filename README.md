@@ -19,18 +19,18 @@
 | 항목 | 내용 |
 |---|---|
 | 메서드·URI | `POST /api/users` |
-| 요청 규칙 | `email`: 이메일 형식<br>`password`: 8~64자<br>`name`: 2~20자<br>`organization`: 2~50자 |
+| 요청 규칙 | `email`: 이메일 형식<br>`password`: 8~64자, 영문·숫자·기호만(공백과 한글은 거절)<br>`name`: 2~20자<br>`organization`: 2~50자 |
 | 인증 | 필요 없음 |
 | 권한 | 누구나. 가입하면 항상 `staff`(일반 담당자)가 된다 |
-| 성공 응답 | `201` + `id`, `email`, `name`, `organization`, `role`, `created_at` |
-| 에러 | `409` 이미 가입한 이메일<br>`422` 요청 규칙 위반, 모르는 필드 |
+| 성공 응답 | `201` + `id`, `email`, `name`, `organization`, `created_at` |
+| 에러 | `409` `EMAIL_ALREADY_EXISTS`: 이미 가입한 이메일<br>`422` `VALIDATION_ERROR`: 요청 규칙 위반, 모르는 필드 |
 
 ```json
 // 요청
 { "email": "staff@example.com", "password": "jeju-pass-2026", "name": "김담당", "organization": "제주 관광 기관" }
 
 // 응답 201
-{ "id": 1, "email": "staff@example.com", "name": "김담당", "organization": "제주 관광 기관", "role": "staff", "created_at": "2026-12-30T15:20:34+09:00" }
+{ "id": 1, "email": "staff@example.com", "name": "김담당", "organization": "제주 관광 기관", "created_at": "2026-12-30T15:20:34+09:00" }
 ```
 
 ### 2. 홍보 시기 알림 등록
@@ -42,7 +42,7 @@
 | 인증 | 필요 (`Authorization: Bearer <토큰>`) |
 | 권한 | 로그인한 담당자 모두. 본인 알림으로만 등록된다 |
 | 성공 응답 | `201` + `id`, `target_month`, `level`, `threshold_pct`, `created_at` |
-| 에러 | `401` 로그인 안 함<br>`409` 같은 달, 같은 종류, 같은 기준의 알림이 이미 있음<br>`422` 요청 규칙 위반, 3개월 밖의 달 |
+| 에러 | `401` `UNAUTHORIZED`: 로그인 안 함<br>`409` `ALERT_ALREADY_EXISTS`: 같은 달, 같은 종류, 같은 기준의 알림이 이미 있음<br>`422` `VALIDATION_ERROR`: 요청 규칙 위반, 모르는 필드<br>`422` `MONTH_NOT_IN_FORECAST`: 3개월 밖의 달 |
 
 ```json
 // 요청
@@ -69,7 +69,7 @@
 | 인증 | 필요 (`Authorization: Bearer <토큰>`) |
 | 권한 | 로그인한 담당자 모두. 신고자는 서버가 토큰을 보고 기록한다 |
 | 성공 응답 | `201` + `id`, 요청한 4개 값, `status`(`접수`), `reporter_id`, `created_at` |
-| 에러 | `401` 로그인 안 함<br>`409` 같은 분야, 달, 제목으로 이미 신고함<br>`422` 요청 규칙 위반, 모르는 필드 |
+| 에러 | `401` `UNAUTHORIZED`: 로그인 안 함<br>`409` `ISSUE_ALREADY_EXISTS`: 같은 분야, 달, 제목으로 이미 신고함<br>`422` `VALIDATION_ERROR`: 요청 규칙 위반, 모르는 필드 |
 
 ```json
 // 요청
@@ -89,7 +89,9 @@
 { "code": "VALIDATION_ERROR", "message": "입력값이 올바르지 않습니다", "trace_id": "3b7f92f4" }
 ```
 
-`trace_id`로 서버 로그에서 그 요청을 찾을 수 있습니다.
+`trace_id`로 서버 로그에서 그 요청을 찾을 수 있습니다. 같은 값이 응답 헤더 `X-Trace-Id`에도 있습니다.
+
+예상 못 한 오류도 같은 모양입니다. `500` `INTERNAL`과 "일시적인 오류입니다"만 보여 주고, 원인은 서버 로그에서 찾습니다.
 
 ## 스키마
 
@@ -100,12 +102,13 @@
 | 데이터 이상 신고 | `DataIssueCreate` | `DataIssueOut` |
 
 - 요청용 3개에는 모두 `extra="forbid"`가 적용됩니다. 가입할 때 `"role": "admin"`을 넣으면 422로 거절합니다.
-- 응답용 `UserOut`에는 `password`와 `password_hash`가 없습니다.
+- 응답용 `UserOut`에는 `password`, `password_hash`, `role`이 없습니다.
+- 에러 응답은 모두 `ErrorOut`을 씁니다. `/docs`에도 같은 모양으로 나옵니다.
 - FastAPI의 기본 422 응답에는 입력값이 그대로 들어가 비밀번호가 보일 수 있습니다. 그래서 에러 응답과 로그에 입력값을 넣지 않게 바꿨습니다.
 
-## 테스트 11개
+## 테스트 14개
 
-과제 기준 9개에 2개를 더했습니다.
+과제 기준 9개에 5개를 더했습니다.
 
 | API | 정상 | 틀린 요청 1 | 틀린 요청 2 |
 |---|---|---|---|
@@ -116,6 +119,12 @@
 추가 1: 같은 달에 한산 알림과 붐빔 알림을 따로 등록 → 둘 다 201
 
 추가 2: 같은 신고를 두 번 보냄 → 409, 한 건만 저장
+
+추가 3: 비밀번호에 공백이나 한글이 있음 → 422 (3가지 값으로 확인해서 pytest에는 3개로 나옵니다)
+
+추가 4: 예상 못 한 오류 → 500, 공통 에러 모양, 원인은 응답에 없음
+
+추가 5: `/docs`의 에러 모양이 실제와 같음
 
 ## 실행 방법
 
