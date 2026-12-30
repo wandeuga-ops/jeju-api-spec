@@ -1,4 +1,4 @@
-"""API마다 정상 1개, 틀린 요청 2개 = 9개. 여기에 중복 신고 1개를 더했다."""
+"""API마다 정상 1개, 틀린 요청 2개 = 9개. 여기에 붐빔 알림 1개와 중복 신고 1개를 더했다."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -28,7 +28,7 @@ def client():
 
 
 def alert():
-    return {"target_month": main.forecast_months()[0], "threshold_pct": 10}
+    return {"target_month": main.forecast_months()[0], "level": "한산", "threshold_pct": 5}
 
 
 # ---------------------------------------------------------------- 담당자 가입
@@ -52,11 +52,19 @@ def test_user_short_password_is_not_echoed(client):
     assert "abc123" not in res.text
 
 
-# ---------------------------------------------------------------- 붐빔 알림 등록
+# ---------------------------------------------------------------- 홍보 시기 알림 등록
 def test_alert_ok(client):
     res = client.post("/api/alerts", json=alert(), headers=AUTH)
     assert res.status_code == 201
-    assert res.json()["threshold_pct"] == 10
+    assert res.json()["level"] == "한산"
+    assert res.json()["threshold_pct"] == 5
+
+
+def test_alert_busy_and_quiet_are_separate(client):
+    client.post("/api/alerts", json=alert(), headers=AUTH)
+    res = client.post("/api/alerts", json={**alert(), "level": "붐빔"}, headers=AUTH)
+    assert res.status_code == 201
+    assert len(main.ALERTS) == 2
 
 
 def test_alert_without_login(client):

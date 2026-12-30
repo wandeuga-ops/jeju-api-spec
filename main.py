@@ -19,7 +19,8 @@ from starlette.exceptions import HTTPException
 KST = timezone(timedelta(hours=9))
 DATA_START, DATA_END = "2020-01", "2026-10"  # 1차 프로젝트 화면의 자료 기간
 YEAR_MONTH = r"^20[0-9]{2}-(0[1-9]|1[0-2])$"
-BUSY_PCT = 5  # 1차 프로젝트 기관 브리핑의 '붐빔' 기준: 평소 하루 평균보다 +5% 이상
+LEVEL_PCT = 5  # 1차 프로젝트 기관 브리핑의 기준: 평소 하루 평균보다 +5% 이상이면 붐빔, -5% 이하면 한산
+AlertLevel = Literal["붐빔", "한산"]
 Category = Literal["입도객", "소비", "날씨", "지역", "관광지"]
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -55,13 +56,15 @@ class UserOut(BaseModel):
 
 class AlertCreate(RequestModel):
     target_month: str = Field(pattern=YEAR_MONTH)
-    # 예측 하루 평균이 평소(최근 3년 하루 평균)보다 몇 % 이상 많으면 알릴지
-    threshold_pct: int = Field(default=BUSY_PCT, ge=BUSY_PCT, le=50, strict=True)
+    level: AlertLevel
+    # 예측 하루 평균이 평소(최근 3년 하루 평균)보다 몇 % 이상 많으면(붐빔) 또는 적으면(한산) 알릴지
+    threshold_pct: int = Field(default=LEVEL_PCT, ge=LEVEL_PCT, le=20, strict=True)
 
 
 class AlertOut(BaseModel):
     id: int
     target_month: str
+    level: AlertLevel
     threshold_pct: int
     created_at: datetime
 
@@ -208,12 +211,12 @@ async def create_user(body: UserCreate):
     return user
 
 
-@app.post("/api/alerts", response_model=AlertOut, status_code=201, summary="붐빔 알림 등록")
+@app.post("/api/alerts", response_model=AlertOut, status_code=201, summary="홍보 시기 알림 등록")
 async def create_alert(body: AlertCreate, user_id: CurrentUserId):
     if body.target_month not in forecast_months():
         raise AppError(422, "MONTH_NOT_IN_FORECAST", "다음 달부터 3개월 안의 달만 등록할 수 있습니다")
-    key = (user_id, body.target_month, body.threshold_pct)
-    if any((a["user_id"], a["target_month"], a["threshold_pct"]) == key for a in ALERTS):
+    key = (user_id, body.target_month, body.level, body.threshold_pct)
+    if any((a["user_id"], a["target_month"], a["level"], a["threshold_pct"]) == key for a in ALERTS):
         raise AppError(409, "ALERT_ALREADY_EXISTS", "이미 등록한 알림입니다")
     alert = {
         "id": len(ALERTS) + 1,
