@@ -19,6 +19,8 @@ from starlette.exceptions import HTTPException
 KST = timezone(timedelta(hours=9))
 DATA_START, DATA_END = "2020-01", "2026-10"  # 1차 프로젝트 화면의 자료 기간
 YEAR_MONTH = r"^20[0-9]{2}-(0[1-9]|1[0-2])$"
+BUSY_PCT = 5  # 1차 프로젝트 기관 브리핑의 '붐빔' 기준: 평소 하루 평균보다 +5% 이상
+Category = Literal["입도객", "소비", "날씨", "지역", "관광지"]
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger("jeju-api")
@@ -53,18 +55,19 @@ class UserOut(BaseModel):
 
 class AlertCreate(RequestModel):
     target_month: str = Field(pattern=YEAR_MONTH)
-    threshold_visitors: int = Field(ge=100_000, le=3_000_000, strict=True)
+    # 예측 하루 평균이 평소(최근 3년 하루 평균)보다 몇 % 이상 많으면 알릴지
+    threshold_pct: int = Field(default=BUSY_PCT, ge=BUSY_PCT, le=50, strict=True)
 
 
 class AlertOut(BaseModel):
     id: int
     target_month: str
-    threshold_visitors: int
+    threshold_pct: int
     created_at: datetime
 
 
 class DataIssueCreate(RequestModel):
-    category: Literal["입도객", "소비", "날씨", "지역"]
+    category: Category
     year_month: str = Field(pattern=YEAR_MONTH)
     title: str = Field(min_length=5, max_length=50)
     description: str = Field(min_length=10, max_length=500)
@@ -79,7 +82,7 @@ class DataIssueCreate(RequestModel):
 
 class DataIssueOut(BaseModel):
     id: int
-    category: Literal["입도객", "소비", "날씨", "지역"]
+    category: Category
     year_month: str
     title: str
     description: str
@@ -209,8 +212,8 @@ async def create_user(body: UserCreate):
 async def create_alert(body: AlertCreate, user_id: CurrentUserId):
     if body.target_month not in forecast_months():
         raise AppError(422, "MONTH_NOT_IN_FORECAST", "다음 달부터 3개월 안의 달만 등록할 수 있습니다")
-    key = (user_id, body.target_month, body.threshold_visitors)
-    if any((a["user_id"], a["target_month"], a["threshold_visitors"]) == key for a in ALERTS):
+    key = (user_id, body.target_month, body.threshold_pct)
+    if any((a["user_id"], a["target_month"], a["threshold_pct"]) == key for a in ALERTS):
         raise AppError(409, "ALERT_ALREADY_EXISTS", "이미 등록한 알림입니다")
     alert = {
         "id": len(ALERTS) + 1,
@@ -224,6 +227,9 @@ async def create_alert(body: AlertCreate, user_id: CurrentUserId):
 
 @app.post("/api/data-issues", response_model=DataIssueOut, status_code=201, summary="데이터 이상 신고")
 async def create_data_issue(body: DataIssueCreate, user_id: CurrentUserId):
+    key = (user_id, body.category, body.year_month, body.title)
+    if any((i["reporter_id"], i["category"], i["year_month"], i["title"]) == key for i in ISSUES):
+        raise AppError(409, "ISSUE_ALREADY_EXISTS", "이미 신고한 내용입니다")
     issue = {
         "id": len(ISSUES) + 1,
         **body.model_dump(),

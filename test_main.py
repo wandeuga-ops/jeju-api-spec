@@ -1,4 +1,4 @@
-"""API마다 정상 1개, 틀린 요청 2개 = 모두 9개."""
+"""API마다 정상 1개, 틀린 요청 2개 = 9개. 여기에 중복 신고 1개를 더했다."""
 import pytest
 from fastapi.testclient import TestClient
 
@@ -28,7 +28,7 @@ def client():
 
 
 def alert():
-    return {"target_month": main.forecast_months()[0], "threshold_visitors": 1_200_000}
+    return {"target_month": main.forecast_months()[0], "threshold_pct": 10}
 
 
 # ---------------------------------------------------------------- 담당자 가입
@@ -56,7 +56,7 @@ def test_user_short_password_is_not_echoed(client):
 def test_alert_ok(client):
     res = client.post("/api/alerts", json=alert(), headers=AUTH)
     assert res.status_code == 201
-    assert res.json()["threshold_visitors"] == 1_200_000
+    assert res.json()["threshold_pct"] == 10
 
 
 def test_alert_without_login(client):
@@ -66,7 +66,7 @@ def test_alert_without_login(client):
 
 
 def test_alert_threshold_too_small(client):
-    res = client.post("/api/alerts", json={**alert(), "threshold_visitors": 0}, headers=AUTH)
+    res = client.post("/api/alerts", json={**alert(), "threshold_pct": 3}, headers=AUTH)
     assert res.status_code == 422
 
 
@@ -86,3 +86,10 @@ def test_issue_unknown_category(client):
 def test_issue_month_out_of_range(client):
     res = client.post("/api/data-issues", json={**ISSUE, "year_month": "2019-12"}, headers=AUTH)
     assert res.status_code == 422
+
+
+def test_issue_duplicate(client):
+    client.post("/api/data-issues", json=ISSUE, headers=AUTH)
+    res = client.post("/api/data-issues", json=ISSUE, headers=AUTH)
+    assert res.status_code == 409
+    assert len(main.ISSUES) == 1
